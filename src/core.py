@@ -17,6 +17,8 @@ Verified pipeline facts (project memory: pipeline-facts.md):
 import base64
 import json
 import os
+import subprocess
+from pathlib import Path
 
 import numpy as np
 
@@ -58,6 +60,38 @@ def models_record():
         'head': HEAD_MODEL_NAME,
         'head_output': HEAD_OUT,
     }
+
+
+def _ffmpeg_decode(path: Path) -> np.ndarray:
+    proc = subprocess.run(
+        ['ffmpeg', '-v', 'error', '-i', str(path), '-f', 'f32le',
+         '-ac', '1', '-ar', str(schema.SAMPLE_RATE), '-'],
+        capture_output=True)
+    if proc.returncode != 0:
+        detail = proc.stderr.decode('utf-8', 'replace').strip()
+        raise RuntimeError(
+            f'ffmpeg failed ({proc.returncode}): {detail or "no stderr"}')
+    audio = np.frombuffer(proc.stdout, dtype=np.float32)
+    if audio.size == 0:
+        raise RuntimeError('ffmpeg produced no audio')
+    return audio
+
+
+def decode_audio(path) -> np.ndarray:
+    """Decode one audio file to mono float32 at schema.SAMPLE_RATE."""
+    path = Path(path)
+    if path.suffix.lower() in schema.FFMPEG_ONLY_EXTS:
+        return _ffmpeg_decode(path)
+    try:
+        from essentia.standard import MonoLoader
+        return MonoLoader(filename=str(path), sampleRate=schema.SAMPLE_RATE)()
+    except Exception as mono_err:
+        try:
+            return _ffmpeg_decode(path)
+        except Exception as ffmpeg_err:
+            raise RuntimeError(
+                f'MonoLoader failed: {type(mono_err).__name__}: {mono_err}; '
+                f'{ffmpeg_err}') from ffmpeg_err
 
 
 class Classifier:

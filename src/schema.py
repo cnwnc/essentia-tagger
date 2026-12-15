@@ -17,6 +17,7 @@ EMB_DIM = 768
 # tracks shorter than this are padded with silence at load time.
 MIN_SECONDS = 30.5
 AUDIO_EXTS = {'.mp3', '.flac', '.wav', '.ogg', '.m4a', '.opus', '.wma'}
+FFMPEG_ONLY_EXTS = {'.opus'}
 
 # Model files come from the nix store via env (flake.nix exports these).
 ENV_EMBEDDING_MODEL = 'ESSENTIA_EMBEDDING_MODEL'

@@ -206,14 +206,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for p in files:
                 rel = p.relative_to(stage).as_posix()
                 try:
-                    from essentia.standard import MonoLoader
-                    audio = MonoLoader(filename=str(p),
-                                       sampleRate=schema.SAMPLE_RATE)()
+                    audio = core.decode_audio(p)
+                except Exception as e:
+                    msg = f'{type(e).__name__}: {e}'
+                    print(f'job {job[:12]}: DECODE ERROR {rel}: {msg}',
+                          file=sys.stderr, flush=True)
+                    errors.append({'path': rel, 'error': msg, 'terminal': True})
+                    continue
+                try:
                     results.append((rel, core.process_track(clf, rel, audio)))
                 except Exception as e:
                     msg = f'{type(e).__name__}: {e}'
-                    print(f'job {job[:12]}: ERROR {rel}: {msg}', file=sys.stderr, flush=True)
-                    errors.append({'path': rel, 'error': msg})
+                    print(f'job {job[:12]}: ERROR {rel}: {msg}',
+                          file=sys.stderr, flush=True)
+                    errors.append({'path': rel, 'error': msg, 'terminal': False})
             print(f'job {job[:12]}: {len(results)} tracks classified '
                   f'({len(errors)} errors) in {time.time()-t0:.0f}s', flush=True)
 

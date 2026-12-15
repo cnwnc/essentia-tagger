@@ -6,7 +6,7 @@ so re-running it after any interruption finishes exactly what's missing).
 
 Resume: skips tracks whose output json is newer than the audio file.
 Errors: in-band to OUT/.errors.jsonl, non-fatal (--strict to abort).
-Decode: essentia MonoLoader; ffmpeg fallback for codecs it lacks (opus).
+Decode: shared core.decode_audio (ffmpeg for opus, MonoLoader elsewhere).
 Performance: spawn Pool of loader processes — essentia's python calls hold
 the GIL, so threads don't overlap; sshfs decode is the bottleneck.
 """
@@ -44,25 +44,12 @@ def _pool_init(mount_str):
 
 def load_task(rel_str):
     """Runs in loader processes: decode audio, return it (or an error string)."""
+    import core
     path = Path(_MOUNT) / rel_str
     try:
-        from essentia.standard import MonoLoader
-        audio = MonoLoader(filename=str(path), sampleRate=schema.SAMPLE_RATE)()
-        return (rel_str, None, audio)
-    except Exception as mono_err:
-        # this essentia build lacks some codecs (e.g. opus): fall back to ffmpeg
-        try:
-            import subprocess
-            proc = subprocess.run(
-                ['ffmpeg', '-v', 'error', '-i', str(path), '-f', 'f32le',
-                 '-ac', '1', '-ar', str(schema.SAMPLE_RATE), '-'],
-                capture_output=True, check=True)
-            audio = np.frombuffer(proc.stdout, dtype=np.float32)
-            if audio.size == 0:
-                raise RuntimeError('ffmpeg produced no audio')
-            return (rel_str, None, audio)
-        except Exception:
-            return (rel_str, f'{type(mono_err).__name__}: {mono_err}', None)
+        return (rel_str, None, core.decode_audio(path))
+    except Exception as err:
+        return (rel_str, f'{type(err).__name__}: {err}', None)
 
 
 def process_track(classifier, rel: Path, audio: np.ndarray):

@@ -5,7 +5,9 @@ batch self-sufficient (models load in-line on a cold server).
 
 Diff unit: the track (mtime-based, like the extractor). Batching unit: the
 album (parent dir) — batches are capped by cumulative audio size so one HTTP
-request stays a few GB at most. Failures are logged and retried next run.
+request stays a few GB at most. Nonterminal failures are logged and retried
+next run. Terminal failures get `.error` sidecars and retry when the source
+changes.
 
 A flock on <tree>/.sync.lock keeps concurrent syncs (timer + manual) serial.
 """
@@ -48,19 +50,51 @@ def find_audio(music: Path):
     return out
 
 
+def _marker_is_fresh(marker: Path, source_mtime: float) -> bool:
+    try:
+        return marker.exists() and marker.stat().st_mtime > source_mtime
+    except OSError:
+        return False
+
+
 def pending_by_album(music: Path, tree: Path):
     """{album_dir: [(music_path, rel), ...]} for tracks needing classification."""
     albums = {}
     for p in find_audio(music):
         rel = p.relative_to(music)
         out_json = tree / rel.with_suffix('.json')
+        err_file = tree / rel.with_suffix('.error')
         try:
-            if out_json.exists() and out_json.stat().st_mtime > p.stat().st_mtime:
-                continue
+            source_mtime = p.stat().st_mtime
         except OSError:
-            pass
+            source_mtime = None
+        if source_mtime is not None and (
+                _marker_is_fresh(out_json, source_mtime)
+                or _marker_is_fresh(err_file, source_mtime)):
+            continue
         albums.setdefault(rel.parent.as_posix(), []).append((p, rel.as_posix()))
     return albums
+
+
+def store_batch(tree: Path, results: list, errors: list):
+    """Store one response batch: JSON results and per-track error sidecars."""
+    for rel, data in results:
+        out_json = tree / rel
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out_json.with_suffix('.json.tmp')
+        with open(tmp, 'wb') as f:
+            f.write(data)
+        tmp.rename(out_json)
+        out_json.with_suffix('.error').unlink(missing_ok=True)
+    errlog = tree / '.errors.jsonl'
+    for e in errors:
+        if e.get('terminal') and e.get('path'):
+            sidecar = tree / Path(e['path']).with_suffix('.error')
+            sidecar.parent.mkdir(parents=True, exist_ok=True)
+            with open(sidecar, 'w') as f:
+                json.dump(e, f, separators=(',', ':'))
+        with open(errlog, 'a') as f:
+            f.write(json.dumps(e) + '\n')
 
 
 def pack_batch(albums: dict, tmpdir: Path) -> Path:
@@ -197,18 +231,7 @@ def main():
             results, errors, _ = classify(base_url, packed, args.timeout)
         finally:
             packed.unlink(missing_ok=True)
-        for rel, data in results:
-            out_json = tree / rel
-            out_json.parent.mkdir(parents=True, exist_ok=True)
-            tmp = out_json.with_suffix('.json.tmp')
-            with open(tmp, 'wb') as f:
-                f.write(data)
-            tmp.rename(out_json)
-        errlog = tree / '.errors.jsonl'
-        if errors:
-            with open(errlog, 'a') as f:
-                for e in errors:
-                    f.write(json.dumps(e) + '\n')
+        store_batch(tree, results, errors)
         total_ok += len(results)
         total_err += len(errors)
         print(f'batch {i}/{len(batches)}: stored {len(results)}, '
